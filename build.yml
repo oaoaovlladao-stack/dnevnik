@@ -1,0 +1,79 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Unpack sources
+        run: |
+          mkdir -p work
+          unzip -q Dnevnik-source.zip -d work/src
+          unzip -q widget.zip -d work/widget
+          test -d work/src/output/apktool
+
+      - name: Download tools
+        run: |
+          curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar
+          curl -fsSL -o signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
+
+      - name: Add widget resources and manifest entries
+        run: |
+          A=work/src/output/apktool
+          cp -r work/widget/res/. "$A/res/"
+          python3 - <<'PY'
+          p = "work/src/output/apktool/AndroidManifest.xml"
+          s = open(p, encoding="utf-8").read()
+          snip = open("work/widget/manifest_snippet.xml", encoding="utf-8").read()
+          if "ScheduleWidget" not in s:
+              s = s.replace("</application>", snip + "\n    </application>", 1)
+              open(p, "w", encoding="utf-8").write(s)
+          assert "ScheduleWidgetConfig" in s
+          PY
+
+      - name: Compile widget classes to dex
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          JAR=$(ls -d "$SDK"/platforms/android-*/android.jar | sort -V | tail -1)
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          echo "android.jar=$JAR build-tools=$BT"
+          mkdir -p out dex
+          javac --release 8 -cp "$JAR" -d out $(find work/widget/stubs work/widget/java -name '*.java')
+          "$BT/d8" --lib "$JAR" --classpath out --min-api 26 --output dex $(find out -name 'ScheduleWidget*.class')
+          ls -la dex
+
+      - name: Build APK with apktool
+        run: |
+          java -jar apktool.jar b work/src/output/apktool -o app-unsigned.apk
+          N=$(unzip -Z1 app-unsigned.apk | grep -cE '^classes[0-9]*\.dex$')
+          NEXT=$((N + 1))
+          cp dex/classes.dex "classes${NEXT}.dex"
+          zip -q app-unsigned.apk "classes${NEXT}.dex"
+          unzip -Z1 app-unsigned.apk | grep -E '^classes[0-9]*\.dex$'
+
+      - name: Align and sign
+        run: |
+          java -jar signer.jar -a app-unsigned.apk --allowResign --out signed
+          cp signed/*.apk Dnevnik-widget.apk
+          ls -la Dnevnik-widget.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Дневник + виджет (сборка ${{ github.run_number }})
+          files: Dnevnik-widget.apk
