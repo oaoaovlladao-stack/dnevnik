@@ -23,7 +23,7 @@ jobs:
         run: |
           mkdir -p work
           unzip -q Dnevnik-source.zip -d work/src
-          unzip -q widget.zip -d work/widget
+          unzip -q widget.zip -d work/"widget (1).zip"
           test -d work/src/output/apktool
 
       - name: Download tools
